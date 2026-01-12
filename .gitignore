@@ -1,0 +1,10 @@
+/target
+/dist
+*.txt
+found.txt
+verified.txt
+.vscode/
+.idea/
+*.swp
+*.log
+Cargo.lock

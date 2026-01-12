@@ -1,0 +1,22 @@
+[package]
+name = "bitcoin_wallet_hunter"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bitcoin = { version = "0.30.2", features = ["rand-std"] }
+bip39 = { version = "2.0.0", features = ["rand"] }
+reqwest = { version = "0.12", features = ["json", "blocking"] }
+tokio = { version = "1.0", features = ["full"] }
+serde_json = "1.0"
+dialoguer = "0.11"
+sysinfo = "0.30"
+indicatif = "0.18.3"
+
+[profile.release]
+opt-level = 3       # Otimização máxima de código
+lto = true          # Link Time Optimization (reduz tamanho, aumenta velocidade)
+codegen-units = 1   # Compilação mais lenta, mas código final mais rápido
+panic = "abort"     # Remove "unwinding" de stack (menor binário)
+strip = true        # Remove símbolos de debug
