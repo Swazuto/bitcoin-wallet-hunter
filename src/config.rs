@@ -1,0 +1,275 @@
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressKind {
+    Bip32,
+    Bip44,
+    Bip49,
+    Bip84,
+}
+
+impl AddressKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            AddressKind::Bip32 => "BIP32",
+            AddressKind::Bip44 => "BIP44",
+            AddressKind::Bip49 => "BIP49",
+            AddressKind::Bip84 => "BIP84 (SegWit nativo)",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "bip32" | "32" => Some(AddressKind::Bip32),
+            "bip44" | "44" => Some(AddressKind::Bip44),
+            "bip49" | "49" => Some(AddressKind::Bip49),
+            // BIP141 is the SegWit encoding, not a derivation purpose:
+            // it maps to the BIP84 path / native p2wpkh addresses.
+            "bip84" | "84" | "bip141" | "141" => Some(AddressKind::Bip84),
+            _ => None,
+        }
+    }
+
+    /// Derivation purpose for this standard.
+    pub fn purpose(self) -> Option<u32> {
+        match self {
+            AddressKind::Bip32 => None,
+            AddressKind::Bip44 => Some(44),
+            AddressKind::Bip49 => Some(49),
+            AddressKind::Bip84 => Some(84),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Hunter,
+    Verifier,
+}
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub kind: AddressKind,
+    pub word_count: usize,
+    pub batch: usize,
+    pub depth: usize,
+    pub delay_ms: u64,
+    pub max_batches: usize,
+    pub retries: usize,
+    pub mode: Mode,
+    pub verify_file: Option<PathBuf>,
+    pub cache: bool,
+    pub cache_file: Option<PathBuf>,
+    pub output_dir: PathBuf,
+    pub interactive: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            kind: AddressKind::Bip84,
+            word_count: 12,
+            batch: 50,
+            depth: 3,
+            delay_ms: 500,
+            max_batches: 0, // 0 = infinite
+            retries: 3,
+            mode: Mode::Hunter,
+            verify_file: None,
+            cache: true,
+            cache_file: None,
+            output_dir: PathBuf::from("."),
+            interactive: false,
+        }
+    }
+}
+
+pub fn valid_word_counts() -> &'static [usize] {
+    &[12, 15, 18, 21, 24]
+}
+
+pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, String> {
+    let mut cfg = Config::default();
+    let mut it = args.into_iter();
+    let _ = it.next(); // argv[0]
+
+    while let Some(arg) = it.next() {
+        let mut take_value = |flag: &str| -> Result<String, String> {
+            it.next()
+                .ok_or_else(|| format!("{flag} precisa de um valor"))
+        };
+        match arg.as_str() {
+            "--help" | "-h" => return Err(HELP.into()),
+            "--interactive" | "-i" => cfg.interactive = true,
+            "--hunter" => cfg.mode = Mode::Hunter,
+            "--verifier" => cfg.mode = Mode::Verifier,
+            "--type" | "-t" => {
+                let v = take_value(&arg)?;
+                cfg.kind = AddressKind::from_name(&v).ok_or_else(|| {
+                    format!("tipo desconhecido: {v} (use bip32, bip44, bip49, bip84)")
+                })?;
+            }
+            "--words" | "-w" => {
+                cfg.word_count = take_value(&arg)?
+                    .parse::<usize>()
+                    .map_err(|_| "palavras deve ser um numero".to_string())?;
+                if !valid_word_counts().contains(&cfg.word_count) {
+                    return Err(format!(
+                        "palavras deve ser uma de: {}",
+                        valid_word_counts()
+                            .iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+            }
+            "--batch" => {
+                cfg.batch = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "batch deve ser um numero".to_string())?;
+                if cfg.batch == 0 {
+                    return Err("batch deve ser >= 1".into());
+                }
+            }
+            "--depth" => {
+                cfg.depth = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "depth deve ser um numero".to_string())?;
+                if cfg.depth == 0 || cfg.depth > 100 {
+                    return Err("depth deve estar entre 1 e 100".into());
+                }
+            }
+            "--delay" => {
+                cfg.delay_ms = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "delay deve ser um numero (ms)".to_string())?
+            }
+            "--max-batches" => {
+                cfg.max_batches = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "max-batches deve ser um numero".to_string())?
+            }
+            "--retries" => {
+                cfg.retries = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "retries deve ser um numero".to_string())?
+            }
+            "--verify-file" => {
+                cfg.verify_file = Some(PathBuf::from(take_value(&arg)?));
+                cfg.mode = Mode::Verifier;
+            }
+            "--no-cache" => cfg.cache = false,
+            "--cache-file" => cfg.cache_file = Some(PathBuf::from(take_value(&arg)?)),
+            "--out" | "-o" => cfg.output_dir = PathBuf::from(take_value(&arg)?),
+            other if other.starts_with("--type=") => {
+                cfg.kind = AddressKind::from_name(&other["--type=".len()..])
+                    .ok_or_else(|| format!("tipo desconhecido: {other}"))?;
+            }
+            other if other.starts_with("--words=") => {
+                cfg.word_count = other["--words=".len()..]
+                    .parse()
+                    .map_err(|_| "palavras deve ser um numero".to_string())?;
+            }
+            other if other.starts_with("--batch=") => {
+                cfg.batch = other["--batch=".len()..]
+                    .parse()
+                    .map_err(|_| "batch deve ser um numero".to_string())?;
+            }
+            other if other.starts_with("--depth=") => {
+                cfg.depth = other["--depth=".len()..]
+                    .parse()
+                    .map_err(|_| "depth deve ser um numero".to_string())?;
+            }
+            other if other.starts_with("--delay=") => {
+                cfg.delay_ms = other["--delay=".len()..]
+                    .parse()
+                    .map_err(|_| "delay deve ser um numero (ms)".to_string())?;
+            }
+            other => return Err(format!("argumento desconhecido: {other}")),
+        }
+    }
+
+    if matches!(cfg.mode, Mode::Verifier) && cfg.verify_file.is_none() {
+        // Main fills this in from the executable directory when absent.
+    }
+    Ok(cfg)
+}
+
+pub const HELP: &str = "\
+Bitcoin Wallet Hunter — gera/verifica seeds e consulta saldo na blockchain.info
+
+Uso:
+  bitcoin_wallet_hunter [opções]
+
+Opções:
+  -t, --type <BIP32|BIP44|BIP49|BIP84>   padrão de endereço (padrão: BIP84)
+  -w, --words <12|15|18|21|24>           palavras na seed (padrão: 12)
+  --batch <n>                            seeds por lote de consulta (padrão: 50)
+  --depth <n>                            índices por conta/camada (padrão: 3)
+  --delay <ms>                           espera entre lotes (padrão: 500)
+  --max-batches <n>                      para após n lotes (0 = infinito)
+  --retries <n>                          tentativas por lote (padrão: 3)
+  --verify-file <caminho>                lê seeds de um arquivo (modo verifier)
+  --no-cache                             não usa o cache de seeds testadas (seen.txt)
+  --cache-file <caminho>                 arquivo de cache (padrão: <out>/seen.txt)
+  -o, --out <dir>                        diretório de saída (padrão: pasta do executável)
+  -i, --interactive                      pergunta tipo/quantidade de palavras
+  -h, --help                             mostra esta ajuda
+
+Exemplos:
+  bitcoin_wallet_hunter --type bip84 --words 12 --depth 5 --max-batches 10
+  bitcoin_wallet_hunter --verify-file verify.txt
+";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn defaults_are_bip84_12() {
+        let cfg = parse_args(args(&["bin"])).unwrap();
+        assert_eq!(cfg.kind, AddressKind::Bip84);
+        assert_eq!(cfg.word_count, 12);
+        assert_eq!(cfg.depth, 3);
+    }
+
+    #[test]
+    fn parses_equals_and_space_forms() {
+        let cfg = parse_args(args(&["bin", "--type=bip49", "--words", "24", "--depth=2"])).unwrap();
+        assert_eq!(cfg.kind, AddressKind::Bip49);
+        assert_eq!(cfg.word_count, 24);
+        assert_eq!(cfg.depth, 2);
+    }
+
+    #[test]
+    fn bip141_aliases_to_bip84() {
+        assert_eq!(AddressKind::from_name("bip141"), Some(AddressKind::Bip84));
+    }
+
+    #[test]
+    fn rejects_bad_words_and_depth() {
+        assert!(parse_args(args(&["bin", "--words", "13"])).is_err());
+        assert!(parse_args(args(&["bin", "--depth", "0"])).is_err());
+        assert!(parse_args(args(&["bin", "--type", "bip999"])).is_err());
+        assert!(parse_args(args(&["bin", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn cache_defaults_on_and_can_be_disabled() {
+        assert!(parse_args(args(&["bin"])).unwrap().cache);
+        let cfg = parse_args(args(&["bin", "--no-cache", "--cache-file", "c.txt"])).unwrap();
+        assert!(!cfg.cache);
+        assert_eq!(cfg.cache_file, Some(PathBuf::from("c.txt")));
+    }
+
+    #[test]
+    fn verify_file_implies_verifier() {
+        let cfg = parse_args(args(&["bin", "--verify-file", "seeds.txt"])).unwrap();
+        assert_eq!(cfg.mode, Mode::Verifier);
+    }
+}

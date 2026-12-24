@@ -1,18 +1,17 @@
 [package]
 name = "bitcoin_wallet_hunter"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
 
 [dependencies]
 bitcoin = { version = "0.30.2", features = ["rand-std"] }
 bip39 = { version = "2.0.0", features = ["rand"] }
-reqwest = { version = "0.12", features = ["json", "blocking"] }
+reqwest = { version = "0.12", features = ["json"] }
 tokio = { version = "1.0", features = ["full"] }
 serde_json = "1.0"
 dialoguer = "0.11"
 sysinfo = "0.30"
-indicatif = "0.18.3"
 
 [profile.release]
 opt-level = 3       # Otimização máxima de código

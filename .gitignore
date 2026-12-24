@@ -7,4 +7,3 @@ verified.txt
 .idea/
 *.swp
 *.log
-Cargo.lock
