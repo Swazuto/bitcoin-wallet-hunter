@@ -263,26 +263,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .db_file
         .clone()
         .unwrap_or_else(|| cfg.output_dir.join("hunter.db"));
-    let mut db_conn = if cfg.db {
-        Some(db::open(&db_path)?)
+    let db_url = config::effective_db_url(&cfg);
+    let db_conn = if cfg.db {
+        match db_url.as_deref() {
+            Some(url) => Some(db::Db::open(Some(url), &db_path).await?),
+            None => Some(db::Db::open(None, &db_path).await?),
+        }
     } else {
         None
     };
+    if let Some(conn) = &db_conn {
+        println!(
+            "[DB] {} ({})",
+            conn.kind(),
+            db_url.as_deref().unwrap_or("arquivo local")
+        );
+    }
     let mut seen_seeds: HashSet<String> = match &db_conn {
-        Some(conn) => db::load_seed_hashes(conn)?,
+        Some(conn) => conn.load_seed_hashes().await?,
         None if cfg.cache => cache::load_seen(&cache_path),
         _ => HashSet::new(),
     };
     if !seen_seeds.is_empty() {
-        println!(
-            "[Cache] {} seed(s) ja testadas{}",
-            seen_seeds.len(),
-            if cfg.db {
-                format!(" em {}", db_path.display())
-            } else {
-                format!(" em {}", cache_path.display())
-            }
-        );
+        println!("[Cache] {} seed(s) ja testadas", seen_seeds.len());
     }
 
     let history_path = cfg
@@ -428,7 +431,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .create(true)
                 .open(cfg.output_dir.join("verified.txt"))?
                 .write_all(v.as_bytes())?;
-            if let Some(conn) = &mut db_conn {
+            if let Some(conn) = &db_conn {
                 let hit_by_addr: HashMap<&str, &api::Hit> =
                     hits.iter().map(|h| (h.address.as_str(), h)).collect();
                 let seeds_with_hits: HashSet<&str> = hit_by_addr
@@ -443,8 +446,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .contains(seed.as_str())
                             .then(|| seed.clone()),
                         kind: cfg.kind.label().to_string(),
-                        words: cfg.word_count,
-                        depth: cfg.depth,
+                        words: cfg.word_count as i64,
+                        depth: cfg.depth as i64,
                     })
                     .collect();
                 let addr_records: Vec<db::AddressRecord> = derived
@@ -470,17 +473,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             address: d.address.clone(),
                             seed_hash: db::seed_hash_of(&d.mnemonic),
                             kind: cfg.kind.label().to_string(),
-                            purpose: d.purpose,
-                            change: d.change,
-                            index: d.index,
+                            purpose: d.purpose.map(|p| p as i64),
+                            change: d.change as i64,
+                            index: d.index as i64,
                             status,
-                            final_balance_satoshis: balance,
-                            total_received_satoshis: received,
-                            n_tx,
+                            final_balance_satoshis: balance as i64,
+                            total_received_satoshis: received as i64,
+                            n_tx: n_tx as i64,
                         }
                     })
                     .collect();
-                db::record_batch(conn, &seed_records, &addr_records)?;
+                conn.record_batch(&seed_records, &addr_records).await?;
             } else if cfg.cache {
                 cache::append_seen(&cache_path, &batch_seeds)?;
             }

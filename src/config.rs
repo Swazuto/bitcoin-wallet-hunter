@@ -63,6 +63,7 @@ pub struct Config {
     pub history_file: Option<PathBuf>,
     pub db: bool,
     pub db_file: Option<PathBuf>,
+    pub db_url: Option<String>,
     pub output_dir: PathBuf,
     pub interactive: bool,
 }
@@ -84,6 +85,7 @@ impl Default for Config {
             history_file: None,
             db: true,
             db_file: None,
+            db_url: None,
             output_dir: PathBuf::from("."),
             interactive: false,
         }
@@ -170,6 +172,7 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, Stri
             "--history-file" => cfg.history_file = Some(PathBuf::from(take_value(&arg)?)),
             "--no-db" => cfg.db = false,
             "--db-file" => cfg.db_file = Some(PathBuf::from(take_value(&arg)?)),
+            "--db-url" => cfg.db_url = Some(take_value(&arg)?),
             "--out" | "-o" => cfg.output_dir = PathBuf::from(take_value(&arg)?),
             other if other.starts_with("--type=") => {
                 cfg.kind = AddressKind::from_name(&other["--type=".len()..])
@@ -205,6 +208,22 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, Stri
     Ok(cfg)
 }
 
+pub fn is_postgres_url(url: &str) -> bool {
+    let lower = url.trim().to_ascii_lowercase();
+    lower.starts_with("postgres://") || lower.starts_with("postgresql://")
+}
+
+/// --db-url wins; otherwise DATABASE_URL if it points at Postgres;
+/// otherwise None (SQLite file is used).
+pub fn effective_db_url(cfg: &Config) -> Option<String> {
+    if let Some(url) = &cfg.db_url {
+        return Some(url.clone());
+    }
+    std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|u| is_postgres_url(u))
+}
+
 pub const HELP: &str = "\
 Bitcoin Wallet Hunter — gera/verifica seeds e consulta saldo na blockchain.info
 
@@ -225,6 +244,7 @@ Opções:
   --history-file <caminho>               arquivo de wallets com histórico (padrão: <out>/history.txt)
   --no-db                                sem SQLite (usa só seen.txt)
   --db-file <caminho>                    banco SQLite (padrão: <out>/hunter.db)
+  --db-url <postgres://...>              usa PostgreSQL (sobrescreve --db-file; env DATABASE_URL)
   -o, --out <dir>                        diretório de saída (padrão: pasta do executável)
   -i, --interactive                      pergunta tipo/quantidade de palavras
   -h, --help                             mostra esta ajuda
@@ -277,6 +297,16 @@ mod tests {
         let cfg = parse_args(args(&["bin", "--no-cache", "--cache-file", "c.txt"])).unwrap();
         assert!(!cfg.cache);
         assert_eq!(cfg.cache_file, Some(PathBuf::from("c.txt")));
+    }
+
+    #[test]
+    fn postgres_detection() {
+        assert!(is_postgres_url("postgres://u:p@localhost/db"));
+        assert!(is_postgres_url(
+            "postgresql://u:p@localhost/db?sslmode=require"
+        ));
+        assert!(!is_postgres_url("sqlite:hunter.db"));
+        assert!(!is_postgres_url(""));
     }
 
     #[test]
