@@ -10,3 +10,4 @@ verified.txt
 hunter.db
 hunter.db-shm
 hunter.db-wal
+.env

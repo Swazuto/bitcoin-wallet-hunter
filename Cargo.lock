@@ -117,6 +117,7 @@ dependencies = [
  "bip39",
  "bitcoin",
  "dialoguer",
+ "dotenvy",
  "reqwest",
  "serde_json",
  "sqlx",

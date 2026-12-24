@@ -64,6 +64,14 @@ pub struct Config {
     pub db: bool,
     pub db_file: Option<PathBuf>,
     pub db_url: Option<String>,
+    pub webhook_url: Option<String>,
+    /// 0 = sem teto. Seeds (e derivados) por segundo para não saturar a CPU.
+    pub seeds_per_second: f64,
+    pub hashes_per_second: f64,
+    pub destination_wallet: Option<String>,
+    pub sweep_enabled: bool,
+    pub sweep_min_balance: u64,
+    pub sweep_fee_rate: u64, // sats / vbyte
     pub output_dir: PathBuf,
     pub interactive: bool,
 }
@@ -86,6 +94,13 @@ impl Default for Config {
             db: true,
             db_file: None,
             db_url: None,
+            webhook_url: None,
+            seeds_per_second: 0.0,
+            hashes_per_second: 0.0,
+            destination_wallet: None,
+            sweep_enabled: true,
+            sweep_min_balance: 10_000,
+            sweep_fee_rate: 2,
             output_dir: PathBuf::from("."),
             interactive: false,
         }
@@ -173,6 +188,29 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, Stri
             "--no-db" => cfg.db = false,
             "--db-file" => cfg.db_file = Some(PathBuf::from(take_value(&arg)?)),
             "--db-url" => cfg.db_url = Some(take_value(&arg)?),
+            "--webhook" => cfg.webhook_url = Some(take_value(&arg)?),
+            "--seeds-per-second" => {
+                cfg.seeds_per_second = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "seeds-per-second deve ser um numero".to_string())?;
+            }
+            "--hashes-per-second" => {
+                cfg.hashes_per_second = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "hashes-per-second deve ser um numero".to_string())?;
+            }
+            "--destination" => cfg.destination_wallet = Some(take_value(&arg)?),
+            "--no-sweep" => cfg.sweep_enabled = false,
+            "--sweep-min-balance" => {
+                cfg.sweep_min_balance = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "sweep-min-balance deve ser um numero".to_string())?;
+            }
+            "--sweep-fee-rate" => {
+                cfg.sweep_fee_rate = take_value(&arg)?
+                    .parse()
+                    .map_err(|_| "sweep-fee-rate deve ser um numero".to_string())?;
+            }
             "--out" | "-o" => cfg.output_dir = PathBuf::from(take_value(&arg)?),
             other if other.starts_with("--type=") => {
                 cfg.kind = AddressKind::from_name(&other["--type=".len()..])
@@ -224,6 +262,27 @@ pub fn effective_db_url(cfg: &Config) -> Option<String> {
         .filter(|u| is_postgres_url(u))
 }
 
+/// Effective seeds/second cap from both limits. Each seed derives
+/// depth * (1 receive + 1 change) addresses (BIP32: depth * 1), so a
+/// hashes/second cap translates into a seeds cap. 0 = unlimited.
+pub fn effective_seeds_per_second(cfg: &Config) -> f64 {
+    let mut cap = cfg.seeds_per_second;
+    if cfg.hashes_per_second > 0.0 {
+        let per_seed = if cfg.kind == AddressKind::Bip32 {
+            cfg.depth as f64
+        } else {
+            cfg.depth as f64 * 2.0
+        };
+        let from_hashes = cfg.hashes_per_second / per_seed.max(1.0);
+        cap = if cap <= 0.0 || from_hashes < cap {
+            from_hashes
+        } else {
+            cap
+        };
+    }
+    cap
+}
+
 pub const HELP: &str = "\
 Bitcoin Wallet Hunter — gera/verifica seeds e consulta saldo na blockchain.info
 
@@ -245,6 +304,13 @@ Opções:
   --no-db                                sem SQLite (usa só seen.txt)
   --db-file <caminho>                    banco SQLite (padrão: <out>/hunter.db)
   --db-url <postgres://...>              usa PostgreSQL (sobrescreve --db-file; env DATABASE_URL)
+  --webhook <url>                        webhook Discord p/ contas com saldo (env DISCORD_WEBHOOK_URL)
+  --seeds-per-second <n>                 teto de seeds/s (0 = sem teto; env SEEDS_PER_SECOND)
+  --hashes-per-second <n>                teto de enderecos derivados/s (env HASHES_PER_SECOND)
+  --destination <endereco>               wallet p/ varrer saldo achado (env DESTINATION_WALLET)
+  --no-sweep                             nao varre automaticamente
+  --sweep-min-balance <sats>             minimo p/ varrer (padrao: 10000)
+  --sweep-fee-rate <sats/vB>             taxa da varredura (padrao: 2)
   -o, --out <dir>                        diretório de saída (padrão: pasta do executável)
   -i, --interactive                      pergunta tipo/quantidade de palavras
   -h, --help                             mostra esta ajuda
@@ -297,6 +363,19 @@ mod tests {
         let cfg = parse_args(args(&["bin", "--no-cache", "--cache-file", "c.txt"])).unwrap();
         assert!(!cfg.cache);
         assert_eq!(cfg.cache_file, Some(PathBuf::from("c.txt")));
+    }
+
+    #[test]
+    fn rate_limits_combine() {
+        let mut cfg = parse_args(args(&["bin"])).unwrap();
+        assert_eq!(effective_seeds_per_second(&cfg), 0.0);
+        cfg.seeds_per_second = 10.0;
+        assert_eq!(effective_seeds_per_second(&cfg), 10.0);
+        // depth 3 BIP84 -> 6 enderecos/seed; 30 hashes/s = 5 seeds/s
+        cfg.hashes_per_second = 30.0;
+        assert_eq!(effective_seeds_per_second(&cfg), 5.0);
+        cfg.seeds_per_second = 2.0;
+        assert_eq!(effective_seeds_per_second(&cfg), 2.0);
     }
 
     #[test]

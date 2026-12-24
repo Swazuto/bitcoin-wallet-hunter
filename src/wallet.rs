@@ -61,6 +61,27 @@ pub fn derive_addresses(
     Ok(out)
 }
 
+/// Re-derives the private key behind one address (used by the sweep).
+pub fn derive_private_key(
+    secp: &Secp256k1<All>,
+    mnemonic: &Mnemonic,
+    kind: AddressKind,
+    change: u8,
+    index: u32,
+) -> Result<PrivateKey, Box<dyn std::error::Error>> {
+    let seed = mnemonic.to_seed("");
+    let root = ExtendedPrivKey::new_master(Network::Bitcoin, &seed)?;
+    let path = match kind.purpose() {
+        None => DerivationPath::from_str(&format!("m/0/{index}"))?,
+        Some(purpose) => DerivationPath::from_str(&format!("m/{purpose}'/0'/0'/{change}/{index}"))?,
+    };
+    let derived = root.derive_priv(secp, &path)?;
+    Ok(PrivateKey::from_slice(
+        &derived.private_key.secret_bytes(),
+        Network::Bitcoin,
+    )?)
+}
+
 pub fn generate_mnemonic(word_count: usize) -> Result<Mnemonic, Box<dyn std::error::Error>> {
     Ok(Mnemonic::generate_in(Language::English, word_count)?)
 }
