@@ -1,4 +1,5 @@
 mod api;
+mod cache;
 mod config;
 mod wallet;
 
@@ -61,6 +62,7 @@ struct Stats {
     addresses: u64,
     hits: u64,
     errors: u64,
+    skipped: u64,
     started: Instant,
     seen_found: HashSet<String>,
 }
@@ -72,6 +74,7 @@ impl Stats {
             addresses: 0,
             hits: 0,
             errors: 0,
+            skipped: 0,
             started: Instant::now(),
             seen_found: HashSet::new(),
         }
@@ -88,12 +91,13 @@ impl Stats {
             .map(|p| format_bytes(p.memory()))
             .unwrap_or_else(|| "-".into());
         println!(
-            "[{:.0}s] seeds={} enderecos={} achados={} erros={} | {:.1} seeds/s | CPU {cpu} RAM {ram} | up {} down {}",
+            "[{:.0}s] seeds={} enderecos={} achados={} erros={} puladas={} | {:.1} seeds/s | CPU {cpu} RAM {ram} | up {} down {}",
             elapsed,
             self.seeds,
             self.addresses,
             self.hits,
             self.errors,
+            self.skipped,
             self.seeds as f64 / elapsed,
             format_bytes(net_up.load(Ordering::Relaxed)),
             format_bytes(net_down.load(Ordering::Relaxed)),
@@ -226,6 +230,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
+    let cache_path = cache::resolve_cache_path(&cfg.output_dir, &cfg.cache_file);
+    let mut seen_seeds: HashSet<String> = if cfg.cache {
+        cache::load_seen(&cache_path)
+    } else {
+        HashSet::new()
+    };
+    if cfg.cache && !seen_seeds.is_empty() {
+        println!(
+            "[Cache] {} seed(s) ja testadas em {}",
+            seen_seeds.len(),
+            cache_path.display()
+        );
+    }
+
     let net_up = Arc::new(AtomicU64::new(0));
     let net_down = Arc::new(AtomicU64::new(0));
     let mut stats = Stats::new();
@@ -233,7 +251,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("[Type] {}", cfg.kind.label());
     println!(
-        "[Mode] {} | palavras={} batch={} depth={} delay={}ms",
+        "[Mode] {} | palavras={} batch={} depth={} delay={}ms cache={}",
         if cfg.mode == Mode::Verifier {
             format!("Verifier ({})", verifier_total)
         } else {
@@ -242,7 +260,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cfg.word_count,
         cfg.batch,
         cfg.depth,
-        cfg.delay_ms
+        cfg.delay_ms,
+        cfg.cache,
     );
     println!("[Saida] {}\n", cfg.output_dir.display());
 
@@ -256,8 +275,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         let mut derived: Vec<Derived> = Vec::new();
+        let mut batch_seeds: Vec<String> = Vec::new();
         let mut seed_count = 0usize;
-        for _ in 0..cfg.batch {
+        // Hunter retries generation on cache hits; verifier just advances.
+        let mut attempts = 0usize;
+        while seed_count < cfg.batch && attempts < cfg.batch * 10 {
+            attempts += 1;
             let mnemonic: Mnemonic = if cfg.mode == Mode::Verifier {
                 match verifier_iter.next() {
                     Some(s) => match Mnemonic::parse_in(bip39::Language::English, &s) {
@@ -269,7 +292,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 generate_mnemonic(cfg.word_count)?
             };
+            if cfg.cache && seen_seeds.contains(&cache::seed_hash(&mnemonic.to_string())) {
+                stats.skipped += 1;
+                continue;
+            }
             seed_count += 1;
+            batch_seeds.push(mnemonic.to_string());
             derived.extend(derive_addresses(&secp, &mnemonic, cfg.kind, cfg.depth)?);
         }
         if seed_count == 0 {
@@ -330,6 +358,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .create(true)
                 .open(cfg.output_dir.join("verified.txt"))?
                 .write_all(v.as_bytes())?;
+            if cfg.cache {
+                cache::append_seen(&cache_path, &batch_seeds)?;
+                for seed in &batch_seeds {
+                    seen_seeds.insert(cache::seed_hash(seed));
+                }
+            }
         }
 
         stats.report(&sys, my_pid, &net_up, &net_down);

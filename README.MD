@@ -13,6 +13,8 @@ Um gerador e verificador de carteiras Bitcoin escrito em Rust. O programa gera f
   - **Hunter Mode:** (Padrão) Gera frases mnemônicas aleatórias continuamente.
   - **Validator Mode:** `--verify-file verify.txt` (ou `verify.txt` ao lado do executável) lê as seeds, ignora linhas vazias/`#` e pula seeds inválidas com aviso.
 - **Logs Automáticos:** `verified.txt` (endereços verificados) e `found.txt` (saldo/recebido/nº de transações + seed, sem duplicatas).
+- **Cache persistente:** `seen.txt` guarda o SHA-256 de cada seed já testada (sem texto puro), então reexecuções não repetem trabalho. Um lote só entra no cache após resposta válida. Desligue com `--no-cache`.
+- **Fallback de API:** se a blockchain.info falhar após os retries, o lote é consultado na mempool.space (8 endereços em paralelo).
 - **Testes:** `cargo test` cobre parsing de args, vetores BIP84/BIP44/BIP49 e parsing da resposta da API.
 
 > Honestidade sobre o Hunter: uma seed aleatória de 12 palavras tem ~1 em 2¹²⁸ de chance de bater numa carteira real — é um projeto de estudo de derivação/consulta, não uma promessa de achar BTC. O modo Validator é o uso prático.

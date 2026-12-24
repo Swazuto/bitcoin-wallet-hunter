@@ -58,6 +58,8 @@ pub struct Config {
     pub retries: usize,
     pub mode: Mode,
     pub verify_file: Option<PathBuf>,
+    pub cache: bool,
+    pub cache_file: Option<PathBuf>,
     pub output_dir: PathBuf,
     pub interactive: bool,
 }
@@ -74,6 +76,8 @@ impl Default for Config {
             retries: 3,
             mode: Mode::Hunter,
             verify_file: None,
+            cache: true,
+            cache_file: None,
             output_dir: PathBuf::from("."),
             interactive: false,
         }
@@ -155,6 +159,8 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, Stri
                 cfg.verify_file = Some(PathBuf::from(take_value(&arg)?));
                 cfg.mode = Mode::Verifier;
             }
+            "--no-cache" => cfg.cache = false,
+            "--cache-file" => cfg.cache_file = Some(PathBuf::from(take_value(&arg)?)),
             "--out" | "-o" => cfg.output_dir = PathBuf::from(take_value(&arg)?),
             other if other.starts_with("--type=") => {
                 cfg.kind = AddressKind::from_name(&other["--type=".len()..])
@@ -205,6 +211,8 @@ Opções:
   --max-batches <n>                      para após n lotes (0 = infinito)
   --retries <n>                          tentativas por lote (padrão: 3)
   --verify-file <caminho>                lê seeds de um arquivo (modo verifier)
+  --no-cache                             não usa o cache de seeds testadas (seen.txt)
+  --cache-file <caminho>                 arquivo de cache (padrão: <out>/seen.txt)
   -o, --out <dir>                        diretório de saída (padrão: pasta do executável)
   -i, --interactive                      pergunta tipo/quantidade de palavras
   -h, --help                             mostra esta ajuda
@@ -249,6 +257,14 @@ mod tests {
         assert!(parse_args(args(&["bin", "--depth", "0"])).is_err());
         assert!(parse_args(args(&["bin", "--type", "bip999"])).is_err());
         assert!(parse_args(args(&["bin", "--nope"])).is_err());
+    }
+
+    #[test]
+    fn cache_defaults_on_and_can_be_disabled() {
+        assert!(parse_args(args(&["bin"])).unwrap().cache);
+        let cfg = parse_args(args(&["bin", "--no-cache", "--cache-file", "c.txt"])).unwrap();
+        assert!(!cfg.cache);
+        assert_eq!(cfg.cache_file, Some(PathBuf::from("c.txt")));
     }
 
     #[test]
