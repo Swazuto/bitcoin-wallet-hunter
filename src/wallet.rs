@@ -13,6 +13,9 @@ use crate::config::AddressKind;
 pub struct Derived {
     pub address: String,
     pub mnemonic: String,
+    pub purpose: Option<u32>,
+    pub change: u8,
+    pub index: u32,
 }
 
 /// Derives `depth` receive + `depth` change addresses (account 0) for a mnemonic.
@@ -49,6 +52,9 @@ pub fn derive_addresses(
             out.push(Derived {
                 address: address.to_string(),
                 mnemonic: mnemonic.to_string(),
+                purpose: kind.purpose(),
+                change,
+                index: index as u32,
             });
         }
     }

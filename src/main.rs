@@ -1,6 +1,7 @@
 mod api;
 mod cache;
 mod config;
+mod db;
 mod wallet;
 
 use api::build_client;
@@ -50,6 +51,28 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Reads addresses already saved in a "Addr: X | ..." log so restarts
+/// do not duplicate found.txt / history.txt entries.
+fn load_saved_addresses(path: &PathBuf) -> HashSet<String> {
+    let Ok(file) = fs::File::open(path) else {
+        return HashSet::new();
+    };
+    let mut out = HashSet::new();
+    for line in BufReader::new(file).lines().flatten() {
+        if let Some(rest) = line.strip_prefix("Addr: ") {
+            if let Some(addr) = rest
+                .split(" | ")
+                .next()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                out.insert(addr.to_string());
+            }
+        }
+    }
+    out
+}
+
 fn append_line(path: &PathBuf, line: &str) -> std::io::Result<()> {
     let mut f = OpenOptions::new().append(true).create(true).open(path)?;
     writeln!(f, "{line}")?;
@@ -63,8 +86,10 @@ struct Stats {
     hits: u64,
     errors: u64,
     skipped: u64,
+    history: u64,
     started: Instant,
     seen_found: HashSet<String>,
+    seen_history: HashSet<String>,
 }
 
 impl Stats {
@@ -75,8 +100,10 @@ impl Stats {
             hits: 0,
             errors: 0,
             skipped: 0,
+            history: 0,
             started: Instant::now(),
             seen_found: HashSet::new(),
+            seen_history: HashSet::new(),
         }
     }
 
@@ -91,11 +118,12 @@ impl Stats {
             .map(|p| format_bytes(p.memory()))
             .unwrap_or_else(|| "-".into());
         println!(
-            "[{:.0}s] seeds={} enderecos={} achados={} erros={} puladas={} | {:.1} seeds/s | CPU {cpu} RAM {ram} | up {} down {}",
+            "[{:.0}s] seeds={} enderecos={} achados={} historicos={} erros={} puladas={} | {:.1} seeds/s | CPU {cpu} RAM {ram} | up {} down {}",
             elapsed,
             self.seeds,
             self.addresses,
             self.hits,
+            self.history,
             self.errors,
             self.skipped,
             self.seeds as f64 / elapsed,
@@ -231,22 +259,43 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let cache_path = cache::resolve_cache_path(&cfg.output_dir, &cfg.cache_file);
-    let mut seen_seeds: HashSet<String> = if cfg.cache {
-        cache::load_seen(&cache_path)
+    let db_path = cfg
+        .db_file
+        .clone()
+        .unwrap_or_else(|| cfg.output_dir.join("hunter.db"));
+    let mut db_conn = if cfg.db {
+        Some(db::open(&db_path)?)
     } else {
-        HashSet::new()
+        None
     };
-    if cfg.cache && !seen_seeds.is_empty() {
+    let mut seen_seeds: HashSet<String> = match &db_conn {
+        Some(conn) => db::load_seed_hashes(conn)?,
+        None if cfg.cache => cache::load_seen(&cache_path),
+        _ => HashSet::new(),
+    };
+    if !seen_seeds.is_empty() {
         println!(
-            "[Cache] {} seed(s) ja testadas em {}",
+            "[Cache] {} seed(s) ja testadas{}",
             seen_seeds.len(),
-            cache_path.display()
+            if cfg.db {
+                format!(" em {}", db_path.display())
+            } else {
+                format!(" em {}", cache_path.display())
+            }
         );
     }
+
+    let history_path = cfg
+        .history_file
+        .clone()
+        .unwrap_or_else(|| cfg.output_dir.join("history.txt"));
+    let found_path = cfg.output_dir.join("found.txt");
 
     let net_up = Arc::new(AtomicU64::new(0));
     let net_down = Arc::new(AtomicU64::new(0));
     let mut stats = Stats::new();
+    stats.seen_found = load_saved_addresses(&found_path);
+    stats.seen_history = load_saved_addresses(&history_path);
     let mut batches_done = 0usize;
 
     println!("[Type] {}", cfg.kind.label());
@@ -321,9 +370,23 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         for hit in &hits {
             if let Some(seed) = wallet_map.get(&hit.address) {
-                if stats.seen_found.insert(hit.address.clone()) {
+                // Wallets still holding funds go to found.txt; wallets that
+                // only have movement (balance already spent) go to history.txt
+                // so they can be revisited later.
+                let has_balance = hit.final_balance_satoshis > 0;
+                let seen = if has_balance {
+                    &mut stats.seen_found
+                } else {
+                    &mut stats.seen_history
+                };
+                if seen.insert(hit.address.clone()) {
                     println!(
-                        "\n[!] ENCONTRADO! {} saldo={} sats recebido={} sats n_tx={}",
+                        "\n{} {} saldo={} sats recebido={} sats n_tx={}",
+                        if has_balance {
+                            "[!] ENCONTRADO!"
+                        } else {
+                            "[~] HISTORICO (saldo zerado)"
+                        },
                         hit.address,
                         hit.final_balance_satoshis,
                         hit.total_received_satoshis,
@@ -331,7 +394,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     );
                     println!("    Semente: {seed}");
                     append_line(
-                        &cfg.output_dir.join("found.txt"),
+                        if has_balance {
+                            &found_path
+                        } else {
+                            &history_path
+                        },
                         &format!(
                             "Addr: {} | Seed: {} | Saldo: {} sats | Recebido: {} sats | Tx: {}",
                             hit.address,
@@ -341,6 +408,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             hit.n_tx
                         ),
                     )?;
+                    if !has_balance {
+                        stats.history += 1;
+                    }
                 }
                 stats.hits += 1;
             }
@@ -358,11 +428,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .create(true)
                 .open(cfg.output_dir.join("verified.txt"))?
                 .write_all(v.as_bytes())?;
-            if cfg.cache {
+            if let Some(conn) = &mut db_conn {
+                let hit_by_addr: HashMap<&str, &api::Hit> =
+                    hits.iter().map(|h| (h.address.as_str(), h)).collect();
+                let seeds_with_hits: HashSet<&str> = hit_by_addr
+                    .values()
+                    .filter_map(|h| wallet_map.get(&h.address).map(String::as_str))
+                    .collect();
+                let seed_records: Vec<db::SeedRecord> = batch_seeds
+                    .iter()
+                    .map(|seed| db::SeedRecord {
+                        hash: db::seed_hash_of(seed),
+                        mnemonic: seeds_with_hits
+                            .contains(seed.as_str())
+                            .then(|| seed.clone()),
+                        kind: cfg.kind.label().to_string(),
+                        words: cfg.word_count,
+                        depth: cfg.depth,
+                    })
+                    .collect();
+                let addr_records: Vec<db::AddressRecord> = derived
+                    .iter()
+                    .map(|d| {
+                        let hit = hit_by_addr.get(d.address.as_str());
+                        let (status, balance, received, n_tx) = match hit {
+                            Some(h) if h.final_balance_satoshis > 0 => (
+                                "found",
+                                h.final_balance_satoshis,
+                                h.total_received_satoshis,
+                                h.n_tx,
+                            ),
+                            Some(h) => (
+                                "history",
+                                h.final_balance_satoshis,
+                                h.total_received_satoshis,
+                                h.n_tx,
+                            ),
+                            None => ("empty", 0, 0, 0),
+                        };
+                        db::AddressRecord {
+                            address: d.address.clone(),
+                            seed_hash: db::seed_hash_of(&d.mnemonic),
+                            kind: cfg.kind.label().to_string(),
+                            purpose: d.purpose,
+                            change: d.change,
+                            index: d.index,
+                            status,
+                            final_balance_satoshis: balance,
+                            total_received_satoshis: received,
+                            n_tx,
+                        }
+                    })
+                    .collect();
+                db::record_batch(conn, &seed_records, &addr_records)?;
+            } else if cfg.cache {
                 cache::append_seen(&cache_path, &batch_seeds)?;
-                for seed in &batch_seeds {
-                    seen_seeds.insert(cache::seed_hash(seed));
-                }
+            }
+            for seed in &batch_seeds {
+                seen_seeds.insert(cache::seed_hash(seed));
             }
         }
 
@@ -373,10 +496,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     println!(
-        "\n[FIM] seeds={} enderecos={} achados={} erros={} em {:.1}s",
+        "\n[FIM] seeds={} enderecos={} achados={} historicos={} erros={} em {:.1}s",
         stats.seeds,
         stats.addresses,
         stats.hits,
+        stats.history,
         stats.errors,
         stats.started.elapsed().as_secs_f64()
     );

@@ -60,6 +60,9 @@ pub struct Config {
     pub verify_file: Option<PathBuf>,
     pub cache: bool,
     pub cache_file: Option<PathBuf>,
+    pub history_file: Option<PathBuf>,
+    pub db: bool,
+    pub db_file: Option<PathBuf>,
     pub output_dir: PathBuf,
     pub interactive: bool,
 }
@@ -78,6 +81,9 @@ impl Default for Config {
             verify_file: None,
             cache: true,
             cache_file: None,
+            history_file: None,
+            db: true,
+            db_file: None,
             output_dir: PathBuf::from("."),
             interactive: false,
         }
@@ -161,6 +167,9 @@ pub fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Config, Stri
             }
             "--no-cache" => cfg.cache = false,
             "--cache-file" => cfg.cache_file = Some(PathBuf::from(take_value(&arg)?)),
+            "--history-file" => cfg.history_file = Some(PathBuf::from(take_value(&arg)?)),
+            "--no-db" => cfg.db = false,
+            "--db-file" => cfg.db_file = Some(PathBuf::from(take_value(&arg)?)),
             "--out" | "-o" => cfg.output_dir = PathBuf::from(take_value(&arg)?),
             other if other.starts_with("--type=") => {
                 cfg.kind = AddressKind::from_name(&other["--type=".len()..])
@@ -213,6 +222,9 @@ Opções:
   --verify-file <caminho>                lê seeds de um arquivo (modo verifier)
   --no-cache                             não usa o cache de seeds testadas (seen.txt)
   --cache-file <caminho>                 arquivo de cache (padrão: <out>/seen.txt)
+  --history-file <caminho>               arquivo de wallets com histórico (padrão: <out>/history.txt)
+  --no-db                                sem SQLite (usa só seen.txt)
+  --db-file <caminho>                    banco SQLite (padrão: <out>/hunter.db)
   -o, --out <dir>                        diretório de saída (padrão: pasta do executável)
   -i, --interactive                      pergunta tipo/quantidade de palavras
   -h, --help                             mostra esta ajuda
@@ -265,6 +277,13 @@ mod tests {
         let cfg = parse_args(args(&["bin", "--no-cache", "--cache-file", "c.txt"])).unwrap();
         assert!(!cfg.cache);
         assert_eq!(cfg.cache_file, Some(PathBuf::from("c.txt")));
+    }
+
+    #[test]
+    fn history_file_is_optional() {
+        assert_eq!(parse_args(args(&["bin"])).unwrap().history_file, None);
+        let cfg = parse_args(args(&["bin", "--history-file", "hist.txt"])).unwrap();
+        assert_eq!(cfg.history_file, Some(PathBuf::from("hist.txt")));
     }
 
     #[test]

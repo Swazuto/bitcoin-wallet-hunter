@@ -7,3 +7,6 @@ verified.txt
 .idea/
 *.swp
 *.log
+hunter.db
+hunter.db-shm
+hunter.db-wal

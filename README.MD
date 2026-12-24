@@ -12,9 +12,10 @@ Um gerador e verificador de carteiras Bitcoin escrito em Rust. O programa gera f
 - **Modos de Operação:**
   - **Hunter Mode:** (Padrão) Gera frases mnemônicas aleatórias continuamente.
   - **Validator Mode:** `--verify-file verify.txt` (ou `verify.txt` ao lado do executável) lê as seeds, ignora linhas vazias/`#` e pula seeds inválidas com aviso.
-- **Logs Automáticos:** `verified.txt` (endereços verificados) e `found.txt` (saldo/recebido/nº de transações + seed, sem duplicatas).
+- **Logs Automáticos:** `verified.txt` (endereços verificados); `found.txt` só para wallets que **ainda têm saldo**; `history.txt` para as que só têm histórico (receberam e já gastaram tudo) — guardadas separadas para revisitar depois. Ambos com saldo/recebido/nº de transações + seed, sem duplicatas entre execuções.
 - **Cache persistente:** `seen.txt` guarda o SHA-256 de cada seed já testada (sem texto puro), então reexecuções não repetem trabalho. Um lote só entra no cache após resposta válida. Desligue com `--no-cache`.
 - **Fallback de API:** se a blockchain.info falhar após os retries, o lote é consultado na mempool.space (8 endereços em paralelo).
+- **Banco SQLite (`hunter.db`):** fonte da verdade do "já testado" — tabelas `seeds` (hash SHA-256; mnemonic só nas que deram hit/histórico) e `addresses` (índices por endereço e por seed, status `empty`/`history`/`found`, saldo/recebido/`n_tx`). Sobrevive a restarts e permite várias execuções sem repetir consulta. Os `.txt` continuam como export legível. `--no-db` volta ao `seen.txt`; `--db-file` muda o caminho. PostgreSQL só faz sentido com várias máquinas/processos ou um painel — um servidor para um único executável é overhead.
 - **Testes:** `cargo test` cobre parsing de args, vetores BIP84/BIP44/BIP49 e parsing da resposta da API.
 
 > Honestidade sobre o Hunter: uma seed aleatória de 12 palavras tem ~1 em 2¹²⁸ de chance de bater numa carteira real — é um projeto de estudo de derivação/consulta, não uma promessa de achar BTC. O modo Validator é o uso prático.
