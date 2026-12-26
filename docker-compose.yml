@@ -1,0 +1,45 @@
+# Coolify (project: sazuto) or plain `docker compose up -d`
+# Copy .env.example to .env and fill the values, or set them in Coolify.
+services:
+  postgres:
+    image: postgres:19-alpine
+    container_name: bwh-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hunter}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hunter}
+      POSTGRES_DB: ${POSTGRES_DB:-hunter}
+    ports:
+      - "5432:5432"
+    volumes:
+      # PG 18+ layout: mount the parent dir so data lands in /var/lib/postgresql/19/docker
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hunter} -d ${POSTGRES_DB:-hunter}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  hunter:
+    build: .
+    container_name: bwh-hunter
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER:-hunter}:${POSTGRES_PASSWORD:-hunter}@postgres:5432/${POSTGRES_DB:-hunter}
+      DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      SEEDS_PER_SECOND: ${SEEDS_PER_SECOND:-20}
+      HASHES_PER_SECOND: ${HASHES_PER_SECOND:-120}
+      DESTINATION_WALLET: ${DESTINATION_WALLET:-}
+      SWEEP_ENABLED: ${SWEEP_ENABLED:-true}
+      SWEEP_MIN_BALANCE: ${SWEEP_MIN_BALANCE:-10000}
+      SWEEP_FEE_RATE: ${SWEEP_FEE_RATE:-2}
+    volumes:
+      - hunter-data:/app/data
+    command: ["/app/bitcoin-wallet-hunter", "--out", "/app/data"]
+
+volumes:
+  pgdata:
+  hunter-data:
