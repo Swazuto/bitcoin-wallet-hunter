@@ -6,7 +6,7 @@ use serde_json::json;
 
 pub fn found_payload(hit: &Hit, seed: &str) -> serde_json::Value {
     json!({
-        "content": format!("**BTC Wallet Hunter** encontrou uma conta com saldo!"),
+        "content": format!("<@!324724664108843009> **BTC Wallet Hunter** encontrou uma conta com saldo!"),
         "embeds": [{
             "title": "Conta com saldo encontrada",
             "color": 0xF7931A,
