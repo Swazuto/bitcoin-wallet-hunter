@@ -377,9 +377,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|| cfg.output_dir.join("hunter.db"));
     let db_url = config::effective_db_url(&cfg);
     let db_conn = if cfg.db {
-        match db_url.as_deref() {
-            Some(url) => Some(db::Db::open(Some(url), &db_path).await?),
-            None => Some(db::Db::open(None, &db_path).await?),
+        // Postgres may still be booting when the container starts; retry.
+        let mut last_err = String::new();
+        let mut conn = None;
+        for attempt in 1..=15 {
+            match db_url.as_deref() {
+                Some(url) => match db::Db::open(Some(url), &db_path).await {
+                    Ok(c) => {
+                        conn = Some(c);
+                        break;
+                    }
+                    Err(e) => last_err = e.to_string(),
+                },
+                None => match db::Db::open(None, &db_path).await {
+                    Ok(c) => {
+                        conn = Some(c);
+                        break;
+                    }
+                    Err(e) => last_err = e.to_string(),
+                },
+            }
+            if attempt < 15 {
+                eprintln!("[DB] tentativa {attempt}/15 falhou ({last_err}), aguardando 2s...");
+                sleep(Duration::from_secs(2)).await;
+            }
+        }
+        match conn {
+            Some(c) => Some(c),
+            None => {
+                eprintln!("[DB] sem conexao apos 15 tentativas ({last_err}); seguindo sem DB neste boot");
+                None
+            }
         }
     } else {
         None
